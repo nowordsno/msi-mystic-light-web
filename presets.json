@@ -1,38 +1,38 @@
 {
   "groups": [
     {
-      "name": "常用",
+      "name": "Common",
       "colors": [
-        {"name": "纯白", "hex": "FFFFFF"},
-        {"name": "MSI红", "hex": "E3000F"},
-        {"name": "电竞绿", "hex": "00FF41"},
-        {"name": "冰蓝", "hex": "00D5FF"},
-        {"name": "暖黄", "hex": "FFCC80"},
-        {"name": "深紫", "hex": "BF00FF"},
-        {"name": "橙色", "hex": "FF8C00"},
-        {"name": "玫瑰金", "hex": "B76E79"}
+        {"name": "Pure White", "hex": "FFFFFF"},
+        {"name": "MSI Red", "hex": "E3000F"},
+        {"name": "Gaming Green", "hex": "00FF41"},
+        {"name": "Ice Blue", "hex": "00D5FF"},
+        {"name": "Warm Yellow", "hex": "FFCC80"},
+        {"name": "Deep Purple", "hex": "BF00FF"},
+        {"name": "Orange", "hex": "FF8C00"},
+        {"name": "Rose Gold", "hex": "B76E79"}
       ]
     },
     {
-      "name": "暗黑科技",
+      "name": "Cyberpunk",
       "colors": [
-        {"name": "霓虹粉", "hex": "FF10F0"},
-        {"name": "赛博蓝", "hex": "00F0FF"},
-        {"name": "毒液绿", "hex": "98FF98"},
-        {"name": "暗紫", "hex": "310062"},
-        {"name": "银灰", "hex": "87868C"},
-        {"name": "血红", "hex": "4A0000"}
+        {"name": "Neon Pink", "hex": "FF10F0"},
+        {"name": "Cyber Blue", "hex": "00F0FF"},
+        {"name": "Venom Green", "hex": "98FF98"},
+        {"name": "Dark Purple", "hex": "310062"},
+        {"name": "Silver Gray", "hex": "87868C"},
+        {"name": "Blood Red", "hex": "4A0000"}
       ]
     },
     {
-      "name": "氛围",
+      "name": "Ambient",
       "colors": [
-        {"name": "月光", "hex": "E8F4FF"},
-        {"name": "暮光", "hex": "E6E6FA"},
-        {"name": "珊瑚", "hex": "FF7F50"},
-        {"name": "樱花", "hex": "FFB7C5"},
-        {"name": "薄荷", "hex": "F0F8FF"},
-        {"name": "焦糖", "hex": "FF6700"}
+        {"name": "Moonlight", "hex": "E8F4FF"},
+        {"name": "Twilight", "hex": "E6E6FA"},
+        {"name": "Coral", "hex": "FF7F50"},
+        {"name": "Sakura", "hex": "FFB7C5"},
+        {"name": "Mint", "hex": "F0F8FF"},
+        {"name": "Caramel", "hex": "FF6700"}
       ]
     }
   ]

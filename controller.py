@@ -1,107 +1,77 @@
 #!/usr/bin/env python3
 """
-MSI Mystic Light HID Controller
-Handles direct communication with the MSI Mystic Light USB device.
+MSI Mystic Light HID Controller (290-byte 0x50 protocol for 0x0DB0:0x0076 / MSI 800-series).
 """
 
-import hid
-import time
+import concurrent.futures
 import threading
-from typing import Optional, Tuple, List, Dict
+import time
+from typing import Dict, List, Optional, Tuple
 
-# MSI Mystic Light USB IDs
-MSI_VID = 0x1462
-MSI_PID = 0x7D99
-REPORT_ID = 0x52
-PACKET_SIZE = 185
+import hid
 
-# Mode IDs (internal English keys)
+# MSI Mystic Light USB IDs (800-series, e.g. MPG B850 EDGE TI WIFI MS-7E62)
+MSI_VID = 0x0DB0
+MSI_PID = 0x0076
+REPORT_ID = 0x50
+PACKET_SIZE = 290
+COMMIT_INDEX = PACKET_SIZE - 1  # 289 (0x121)
+NUM_ROWS = 18
+
+# Hardware mode IDs for 761/290-byte controller (from OpenRGB MSIMotherboard761Controller)
 MODES: Dict[str, int] = {
-    "Direct": 0x25,
-    "Static": 1,
-    "Breathing": 2,
-    "Flashing": 3,
-    "Double flashing": 4,
-    "Lightning": 6,
-    "Meteor": 8,
-    "Color ring": 11,
-    "Planetary": 12,
-    "Double meteor": 13,
-    "Energy": 14,
-    "Blink": 16,
-    "Clock": 17,
-    "Color pulse": 18,
-    "Color shift": 19,
-    "Color wave": 20,
-    "Marquee": 21,
-    "Rainbow wave": 26,
-    "Visor": 27,
-    "Rainbow flashing": 29,
-    "Color ring double flashing": 30,
-    "Stack": 31,
-    "Fire": 32,
+    "Static": 0x02,
+    "Breathing": 0x04,
+    "Color wave": 0x01,
+    "Fire": 0x03,
+    "Color ring": 0x05,
+    "Lightning": 0x06,
+    "Meteor": 0x08,
+    "Off": 0x00,
 }
 
-# Chinese display names
 MODE_NAMES_CN: Dict[str, str] = {
-    "Direct": "直接控制",
-    "Static": "静态",
-    "Breathing": "呼吸",
-    "Flashing": "闪烁",
-    "Double flashing": "双闪",
-    "Lightning": "闪电",
-    "Meteor": "流星",
-    "Color ring": "彩色环",
-    "Planetary": "行星",
-    "Double meteor": "双流星",
-    "Energy": "能量",
-    "Blink": "眨眼",
-    "Clock": "时钟",
-    "Color pulse": "彩色脉冲",
-    "Color shift": "颜色变换",
-    "Color wave": "彩色波浪",
-    "Marquee": "跑马灯",
-    "Rainbow wave": "彩虹波浪",
-    "Visor": "面罩",
-    "Rainbow flashing": "彩虹闪烁",
-    "Color ring double flashing": "彩色环双闪",
-    "Stack": "堆叠",
-    "Fire": "火焰",
+    "Static": "Static",
+    "Breathing": "Breathing",
+    "Color wave": "Color wave (Rainbow)",
+    "Fire": "Fire",
+    "Color ring": "Color ring",
+    "Lightning": "Lightning",
+    "Meteor": "Meteor",
+    "Off": "Off",
 }
 
-# Zone definitions: (offset, size, name, has_extra_byte)
-ZONES = [
-    (1, 10, "JRGB1", False),
-    (11, 10, "JPIPE1", False),
-    (21, 10, "JPIPE2", False),
-    (31, 11, "JRAINBOW1", True),
-    (42, 11, "JRAINBOW2", True),
-    (53, 11, "JCORSAIR", True),
-    (64, 10, "JCOROUT", False),
-    (74, 10, "ONBOARD", False),
-    (84, 10, "ONBRD1", False),
-    (94, 10, "ONBRD2", False),
-    (104, 10, "ONBRD3", False),
-    (114, 10, "ONBRD4", False),
-    (124, 10, "ONBRD5", False),
-    (134, 10, "ONBRD6", False),
-    (144, 10, "ONBRD7", False),
-    (154, 10, "ONBRD8", False),
-    (164, 10, "ONBRD9", False),
-    (174, 10, "JRGB2", False),
+RAINBOW_MODES = {"Color wave", "Color ring", "Fire"}
+
+# 18 zone rows in the 290-byte 0x50 report (each 16 bytes, starting at byte 1)
+ROW_NAMES = [
+    "JARGB1", "JARGB2", "JARGB3", "JAF",
+    "JPIPE1", "JPIPE2", "JPIPE3", "JPIPE4", "JPIPE5",
+    "JRGB1", "JRGB2",
+    "ONBOARD1", "ONBOARD2", "ONBOARD3", "ONBOARD4", "ONBOARD5", "ONBOARD6",
+    "SELECT_ALL",
 ]
 
-ZONE_MAP = {name: (off, size, has_extra) for off, size, name, has_extra in ZONES}
+# Map UI zone names (and native row names) to row indices
+ZONE_ROWS: Dict[str, List[int]] = {
+    "JRGB1": [9, 10],
+    "JRAINBOW1": [0, 3],
+    "JRAINBOW2": [1, 2],
+    "ONBOARD": [4, 5, 6, 7, 8, 11, 12, 13, 14, 15, 16],
+    **{name: [idx] for idx, name in enumerate(ROW_NAMES)},
+}
 
-# Zones that should be disabled by default (matching Windows behavior)
-DISABLED_ZONES = {"JCORSAIR", "ONBRD5"}
 
-# Known working modes (based on user feedback, will expand as validated)
-# All modes are kept available but we log which ones are used.
+def _blank_packet() -> bytearray:
+    buf = bytearray(PACKET_SIZE)
+    buf[0] = REPORT_ID
+    for idx in range(NUM_ROWS):
+        buf[1 + idx * 16 + 15] = 0x78 if idx < 4 else 0x1E
+    return buf
 
 
 class MysticLightController:
-    """Thread-safe controller for MSI Mystic Light RGB."""
+    """Thread-safe controller for MSI Mystic Light 0x0DB0:0x0076 (290-byte 0x50 report)."""
 
     def __init__(self):
         self._lock = threading.RLock()
@@ -111,11 +81,10 @@ class MysticLightController:
         self._connect()
 
     def _connect(self) -> bool:
-        """Try to open the HID device."""
         try:
             self._dev = hid.device()
             self._dev.open(MSI_VID, MSI_PID)
-            print("[Controller] HID device opened")
+            print("[Controller] HID device opened (0DB0:0076)")
             return True
         except Exception as e:
             print(f"[Controller] Failed to open device: {e}")
@@ -123,7 +92,6 @@ class MysticLightController:
             return False
 
     def _disconnect(self) -> None:
-        """Close device handle."""
         if self._dev:
             try:
                 self._dev.close()
@@ -132,30 +100,24 @@ class MysticLightController:
             self._dev = None
 
     def _reconnect(self) -> bool:
-        """Force reconnect."""
         self._disconnect()
         time.sleep(0.1)
         return self._connect()
 
     def _ensure_connected(self) -> bool:
-        """Ensure device is open and valid."""
         if self._dev is None:
             return self._connect()
         try:
-            import concurrent.futures
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-                future = ex.submit(self._dev.get_feature_report, REPORT_ID, PACKET_SIZE)
-                future.result(timeout=2.0)
+                ex.submit(self._dev.get_feature_report, REPORT_ID, PACKET_SIZE).result(timeout=2.0)
             return True
         except Exception:
             print("[Controller] Device handle stale, reconnecting...")
             return self._reconnect()
 
     def _read_state(self) -> bytearray:
-        """Read current controller state with timeout/reconnect."""
         if not self._ensure_connected():
             raise RuntimeError("Device not available")
-        import concurrent.futures
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
             future = ex.submit(self._dev.get_feature_report, REPORT_ID, PACKET_SIZE)
             try:
@@ -165,129 +127,82 @@ class MysticLightController:
                 self._reconnect()
                 if not self._ensure_connected():
                     raise RuntimeError("Device not available after reconnect")
-                future2 = ex.submit(self._dev.get_feature_report, REPORT_ID, PACKET_SIZE)
-                raw = future2.result(timeout=3.0)
+                raw = ex.submit(self._dev.get_feature_report, REPORT_ID, PACKET_SIZE).result(timeout=3.0)
 
         buf = bytearray(raw)
-        # Some backends prepend report_id, some don't. Normalize.
         if len(buf) == PACKET_SIZE - 1:
             buf = bytearray([REPORT_ID]) + buf
         elif len(buf) != PACKET_SIZE:
             print(f"[Controller] WARNING: Unexpected report size {len(buf)}, expected {PACKET_SIZE}")
-            if len(buf) < PACKET_SIZE:
-                buf = buf + bytearray(PACKET_SIZE - len(buf))
-            else:
-                buf = buf[:PACKET_SIZE]
-
-        if buf[0] != REPORT_ID:
-            print(f"[Controller] WARNING: Unexpected report ID {buf[0]:02x}, expected {REPORT_ID:02x}")
-
+            buf = (buf + bytearray(PACKET_SIZE))[:PACKET_SIZE]
+        buf[0] = REPORT_ID
         return buf
 
     def _write_state(self, buf: bytearray) -> None:
-        """Write state to controller using double-packet protocol with timeout."""
         if not self._ensure_connected():
             raise RuntimeError("Device not available")
 
-        import concurrent.futures
+        buf[0] = REPORT_ID
+        buf[COMMIT_INDEX] = 0x01  # commit/latch changes on 761/290-byte controller
 
-        def _send(data):
-            self._dev.send_feature_report(bytes(data))
+        def _send(data: bytes) -> None:
+            res = self._dev.send_feature_report(data)
+            if res < 0:
+                raise RuntimeError(f"hid send_feature_report failed: {res}")
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
-            # First packet: save_data = 0
-            buf[184] = 0
-            future = ex.submit(_send, bytes(buf))
             try:
-                future.result(timeout=3.0)
+                ex.submit(_send, bytes(buf)).result(timeout=3.0)
             except concurrent.futures.TimeoutError:
-                print("[Controller] HID write timeout (pkt1), reconnecting...")
+                print("[Controller] HID write timeout, reconnecting...")
                 self._reconnect()
                 if not self._ensure_connected():
                     raise RuntimeError("Device not available after reconnect")
-                future2 = ex.submit(_send, bytes(buf))
-                future2.result(timeout=3.0)
+                ex.submit(_send, bytes(buf)).result(timeout=3.0)
 
-            time.sleep(0.05)
+        time.sleep(0.05)
+        buf[COMMIT_INDEX] = 0x00
 
-            # Second packet: save_data = 1
-            buf[184] = 1
-            future = ex.submit(_send, bytes(buf))
-            try:
-                future.result(timeout=3.0)
-            except concurrent.futures.TimeoutError:
-                print("[Controller] HID write timeout (pkt2), reconnecting...")
-                self._reconnect()
-                if not self._ensure_connected():
-                    raise RuntimeError("Device not available after reconnect")
-                future2 = ex.submit(_send, bytes(buf))
-                future2.result(timeout=3.0)
-
-            time.sleep(0.05)
-
-    def _hex_to_rgb(self, hexcolor: str) -> Tuple[int, int, int]:
+    @staticmethod
+    def _hex_to_rgb(hexcolor: str) -> Tuple[int, int, int]:
         hexcolor = hexcolor.lstrip("#")
         if len(hexcolor) != 6:
             raise ValueError("Color must be 6-digit hex")
-        return (
-            int(hexcolor[0:2], 16),
-            int(hexcolor[2:4], 16),
-            int(hexcolor[4:6], 16),
-        )
+        return int(hexcolor[0:2], 16), int(hexcolor[2:4], 16), int(hexcolor[4:6], 16)
 
-    def _apply_zone(
-        self,
+    @staticmethod
+    def _apply_row(
         buf: bytearray,
-        offset: int,
-        has_extra: bool,
-        mode: int,
+        row_idx: int,
+        hw_mode: int,
         r: int,
         g: int,
         b: int,
+        r2: int,
+        g2: int,
+        b2: int,
+        brightness: int,
+        speed: str,
         is_rainbow: bool,
-        disabled: bool = False,
-        r2: int = None,
-        g2: int = None,
-        b2: int = None,
     ) -> None:
-        """Apply settings to a single zone in the buffer."""
-        if disabled:
-            buf[offset] = 0  # MSI_MODE_DISABLE
-            buf[offset + 1] = 0
-            buf[offset + 2] = 0
-            buf[offset + 3] = 0
-            buf[offset + 4] = 0x28
-            buf[offset + 5] = 0
-            buf[offset + 6] = 0
-            buf[offset + 7] = 0
-            buf[offset + 8] = 0x80
-            buf[offset + 9] = 0
-            if has_extra:
-                buf[offset + 10] = 0
-            return
+        base = 1 + row_idx * 16
+        bri = max(0, min(5, round(brightness / 20)))
+        spd = {"low": 0, "medium": 1, "high": 2}.get(speed, 1)
+        user_flag = 0x00 if is_rainbow else 0x20
+        opt1 = 0x01 if (r2, g2, b2) != (r, g, b) else 0x00
+        opt2 = user_flag | ((bri & 0x07) << 2) | (spd & 0x03)
 
-        # Use color2 if provided, otherwise fallback to color1
-        if r2 is None:
-            r2, g2, b2 = r, g, b
-
-        buf[offset] = mode
-        buf[offset + 1] = r
-        buf[offset + 2] = g
-        buf[offset + 3] = b
-        # CRITICAL: use fixed 0xa8 (tested working value) with bit 7 enabled
-        buf[offset + 4] = 0xa8
-        buf[offset + 5] = r2
-        buf[offset + 6] = g2
-        buf[offset + 7] = b2
-        # For rainbow modes, bit 7 = 0 means random/rainbow color
-        # For static modes, bit 7 = 1 means fixed color
-        if is_rainbow:
-            buf[offset + 8] = 0x00
-        else:
-            buf[offset + 8] = 0x80
-        buf[offset + 9] = 0
-        if has_extra:
-            buf[offset + 10] = 100
+        buf[base + 0] = hw_mode
+        buf[base + 1] = r
+        buf[base + 2] = g
+        buf[base + 3] = b
+        buf[base + 4] = r2
+        buf[base + 5] = g2
+        buf[base + 6] = b2
+        buf[base + 7:base + 13] = b"\x00" * 6
+        buf[base + 13] = opt1
+        buf[base + 14] = opt2
+        buf[base + 15] = 0x78 if row_idx < 4 else 0x1E
 
     def set_all(
         self,
@@ -297,47 +212,20 @@ class MysticLightController:
         speed: str = "medium",
         color2: str = None,
     ) -> None:
-        """Set all zones to the same mode and color."""
         with self._lock:
-            if not self._master_on and mode != "Static":
-                return
-
-            mode_id = MODES.get(mode, 1)
+            hw_mode = MODES.get(mode, 0x02)
             r, g, b = self._hex_to_rgb(color)
-            r2, g2, b2 = r, g, b
-            if color2:
-                r2, g2, b2 = self._hex_to_rgb(color2)
-            is_rainbow = mode in [
-                "Rainbow wave", "Color ring", "Planetary", "Double meteor",
-                "Energy", "Color shift", "Rainbow flashing", "Fire",
-                "Color ring double flashing", "Marquee",
-            ]
+            r2, g2, b2 = self._hex_to_rgb(color2) if color2 else (r, g, b)
+            is_rainbow = mode in RAINBOW_MODES
 
-            buf = self._read_state()
-
-            for offset, size, name, has_extra in ZONES:
-                disabled = name in DISABLED_ZONES
-                self._apply_zone(
-                    buf, offset, has_extra, mode_id, r, g, b,
-                    is_rainbow, disabled, r2, g2, b2
-                )
-
-            # ONBOARD special handling (observed from Windows)
-            buf[74] = mode_id
-            buf[75] = r
-            buf[76] = g
-            buf[77] = b
-            buf[78] = 0xa8
-            buf[79] = r2
-            buf[80] = g2
-            buf[81] = b2
-            buf[82] = 0x01  # SYNC_SETTING_ONBOARD
-            buf[83] = 4     # padding = 4 (observed from Windows)
+            buf = _blank_packet()
+            for idx in range(NUM_ROWS):
+                self._apply_row(buf, idx, hw_mode, r, g, b, r2, g2, b2, brightness, speed, is_rainbow)
 
             self._write_state(buf)
             self._last_state = bytearray(buf)
-            self._master_on = True
-            print(f"[Controller] set_all: mode={mode} color={color} color2={color2}")
+            self._master_on = hw_mode != 0x00
+            print(f"[Controller] set_all: mode={mode} (0x{hw_mode:02x}) color={color} bri={brightness} spd={speed}")
 
     def set_zone(
         self,
@@ -348,111 +236,53 @@ class MysticLightController:
         speed: str = "medium",
         color2: str = None,
     ) -> None:
-        """Set a specific zone."""
         with self._lock:
-            if zone not in ZONE_MAP:
-                raise ValueError(f"Unknown zone: {zone}. Available: {list(ZONE_MAP.keys())}")
+            if zone not in ZONE_ROWS:
+                raise ValueError(f"Unknown zone: {zone}. Available: {list(ZONE_ROWS.keys())}")
 
-            mode_id = MODES.get(mode, 1)
+            hw_mode = MODES.get(mode, 0x02)
             r, g, b = self._hex_to_rgb(color)
-            r2, g2, b2 = r, g, b
-            if color2:
-                r2, g2, b2 = self._hex_to_rgb(color2)
-            is_rainbow = mode in [
-                "Rainbow wave", "Color ring", "Planetary", "Double meteor",
-                "Energy", "Color shift", "Rainbow flashing", "Fire",
-                "Color ring double flashing", "Marquee",
-            ]
+            r2, g2, b2 = self._hex_to_rgb(color2) if color2 else (r, g, b)
+            is_rainbow = mode in RAINBOW_MODES
 
-            # Use last known state as base to avoid reading potentially stale/corrupt hardware state
-            if self._last_state is not None:
-                buf = bytearray(self._last_state)
-                print(f"[Controller] set_zone({zone}): using cached _last_state")
-            else:
-                buf = self._read_state()
-                print(f"[Controller] set_zone({zone}): using fresh _read_state")
-
-            offset, size, has_extra = ZONE_MAP[zone]
-            disabled = zone in DISABLED_ZONES
-
-            old_effect = buf[offset]
-            old_color = f"{buf[offset+1]:02X}{buf[offset+2]:02X}{buf[offset+3]:02X}"
-
-            self._apply_zone(
-                buf, offset, has_extra, mode_id, r, g, b,
-                is_rainbow, disabled, r2, g2, b2
-            )
-
-            # If setting ONBOARD, apply special params
-            if zone == "ONBOARD":
-                buf[82] = 0x01
-                buf[83] = 4
+            buf = bytearray(self._last_state) if self._last_state is not None else _blank_packet()
+            for idx in ZONE_ROWS[zone]:
+                self._apply_row(buf, idx, hw_mode, r, g, b, r2, g2, b2, brightness, speed, is_rainbow)
 
             self._write_state(buf)
             self._last_state = bytearray(buf)
             self._master_on = True
-            print(f"[Controller] set_zone({zone}): mode={mode} color={color} color2={color2} "
-                  f"(old effect={old_effect} color={old_color})")
+            print(f"[Controller] set_zone({zone}): mode={mode} color={color} bri={brightness} spd={speed}")
 
     def master_switch(self, state: bool) -> None:
-        """Turn all lights on or off."""
         with self._lock:
             self._master_on = state
             if state:
-                # Restore last state or default white
                 if self._last_state is not None:
-                    print(f"[Controller] master_switch(ON): restoring _last_state")
-                    self._write_state(self._last_state)
+                    print("[Controller] master_switch(ON): restoring _last_state")
+                    self._write_state(bytearray(self._last_state))
                 else:
-                    print(f"[Controller] master_switch(ON): no _last_state, setting default white")
-                    buf = self._read_state()
-                    for offset, size, name, has_extra in ZONES:
-                        disabled = name in DISABLED_ZONES
-                        self._apply_zone(
-                            buf, offset, has_extra, 1, 255, 255, 255,
-                            False, disabled
-                        )
-                    buf[82] = 0x01
-                    buf[83] = 4
-                    self._write_state(buf)
-                    self._last_state = bytearray(buf)
+                    print("[Controller] master_switch(ON): setting default white")
+                    self.set_all("Static", "FFFFFF", 100, "medium")
             else:
-                # Save current state before turning off
-                try:
-                    self._last_state = self._read_state()
-                    print(f"[Controller] master_switch(OFF): saved _last_state")
-                except Exception as e:
-                    print(f"[Controller] master_switch(OFF): failed to save state: {e}")
-                # Turn off by setting all to black static
-                buf = self._read_state()
-                for offset, size, name, has_extra in ZONES:
-                    buf[offset] = 1
-                    buf[offset + 1] = 0
-                    buf[offset + 2] = 0
-                    buf[offset + 3] = 0
-                    buf[offset + 4] = 0x28
-                    buf[offset + 5] = 0
-                    buf[offset + 6] = 0
-                    buf[offset + 7] = 0
-                    buf[offset + 8] = 0x80
-                    buf[offset + 9] = 0
-                    if has_extra:
-                        buf[offset + 10] = 0
+                buf = _blank_packet()
+                for idx in range(NUM_ROWS):
+                    self._apply_row(buf, idx, 0x00, 0, 0, 0, 0, 0, 0, 0, "medium", False)
                 self._write_state(buf)
-                print(f"[Controller] master_switch(OFF): all zones black")
+                print("[Controller] master_switch(OFF): all 18 zones disabled (mode=0x00)")
 
     def get_status(self) -> Dict:
-        """Get current controller status."""
         with self._lock:
             try:
                 buf = self._read_state()
                 zones_status = {}
-                for offset, size, name, has_extra in ZONES:
+                for idx, name in enumerate(ROW_NAMES):
+                    base = 1 + idx * 16
                     zones_status[name] = {
-                        "effect": buf[offset],
-                        "color": f"{buf[offset+1]:02X}{buf[offset+2]:02X}{buf[offset+3]:02X}",
-                        "speed": f"0x{buf[offset+4]:02X}",
-                        "flags": f"0x{buf[offset+8]:02X}",
+                        "effect": buf[base],
+                        "color": f"{buf[base+1]:02X}{buf[base+2]:02X}{buf[base+3]:02X}",
+                        "opt1": f"0x{buf[base+13]:02X}",
+                        "opt2": f"0x{buf[base+14]:02X}",
                     }
                 return {
                     "connected": True,
@@ -467,16 +297,13 @@ class MysticLightController:
                 }
 
     def get_modes(self) -> List[str]:
-        """Return list of available modes (Chinese names)."""
         return list(MODE_NAMES_CN.keys())
 
     def close(self) -> None:
-        """Close the HID device."""
         with self._lock:
             self._disconnect()
 
 
-# Singleton instance
 _controller: Optional[MysticLightController] = None
 
 

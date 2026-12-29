@@ -9,7 +9,7 @@ let currentGroupIndex = 0;
 let isUpdating = false;
 
 // Speed mapping
-const SPEED_LABELS = ['慢', '中', '快'];
+const SPEED_LABELS = ['Low', 'Med', 'High'];
 const SPEED_VALUES = ['low', 'medium', 'high'];
 
 // Modes that use built-in rainbow/preset colors (user color has no effect)
@@ -78,7 +78,7 @@ async function loadModes() {
         populateModeSelects();
     } catch (e) {
         console.error('Failed to load modes:', e);
-        showToast('无法连接到服务');
+        showToast('Cannot connect to server');
         statusDot.classList.add('offline');
     }
 }
@@ -137,9 +137,9 @@ function setupEventListeners() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ state }),
             });
-            showToast(masterSwitch.checked ? '灯光已开启' : '灯光已关闭');
+            showToast(masterSwitch.checked ? 'Lights ON' : 'Lights OFF');
         } catch (e) {
-            showToast('操作失败');
+            showToast('Action failed');
         }
     });
 
@@ -209,9 +209,9 @@ function setupEventListeners() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ enabled: scheduleToggle.checked }),
             });
-            showToast(scheduleToggle.checked ? '自动灯光已启用' : '自动灯光已关闭');
+            showToast(scheduleToggle.checked ? 'Schedule enabled' : 'Schedule disabled');
         } catch (e) {
-            showToast('设置失败');
+            showToast('Update failed');
         }
     });
 }
@@ -234,7 +234,7 @@ async function applyGlobal(mode, color, brightness, speed, color2 = null) {
             body: JSON.stringify(payload),
         });
     } catch (e) {
-        showToast('设置失败');
+        showToast('Update failed');
     } finally {
         isUpdating = false;
     }
@@ -256,7 +256,7 @@ function updateColor2Visibility(zone) {
         if (!hint) {
             hint = document.createElement('div');
             hint.className = 'rainbow-hint';
-            hint.textContent = '此模式使用内置颜色序列，所选颜色不影响效果';
+            hint.textContent = 'This mode uses built-in colors; selected color has no effect';
             els.card.querySelector('.zone-body').insertBefore(hint, els.modeSelect);
         }
         hint.style.display = 'block';
@@ -301,7 +301,7 @@ async function applyZoneChange(zone) {
                 body: JSON.stringify(payload),
             });
         } catch (e) {
-            showToast('设置失败');
+            showToast('Update failed');
         }
     }
 }
@@ -388,7 +388,7 @@ async function applyPreset(hex) {
         updateZoneUI(zone, mode, hex, brightness, speed);
     });
 
-    showToast(`已应用: #${hex}`);
+    showToast(`Applied: #${hex}`);
 }
 
 // ============================================
